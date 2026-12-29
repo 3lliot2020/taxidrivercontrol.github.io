@@ -27,17 +27,16 @@
 <div class="card">
   <h1>🚕 Taxi Driver Control</h1>
 
-  <!-- Estado: cargando -->
-  <div id="cargando"><p>Un momento…</p></div>
-
-  <!-- Estado: iniciar sesión (la sesión de la web es independiente de la app) -->
+  <!-- Estado: iniciar sesión (el token vive solo en memoria, en esta pestaña) -->
   <div id="login" class="oculto">
     <p>Inicia sesión con tu cuenta de Taxi Driver Control para continuar.</p>
-    <label for="email">Correo</label>
-    <input id="email" type="email" autocomplete="username">
-    <label for="password">Contraseña</label>
-    <input id="password" type="password" autocomplete="current-password">
-    <button class="permitir" id="entrar">Entrar</button>
+    <form id="login-form">
+      <label for="email">Correo</label>
+      <input id="email" type="email" autocomplete="username" required>
+      <label for="password">Contraseña</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button class="permitir" id="entrar" type="submit">Entrar</button>
+    </form>
     <p class="error" id="login-error"></p>
   </div>
 
@@ -54,74 +53,115 @@
 
   <!-- Estado: mensaje final / error -->
   <div id="mensaje" class="oculto"><p id="mensaje-texto"></p></div>
+
+  <!-- Estado inicial mientras arranca el script -->
+  <div id="cargando"><p>Un momento…</p></div>
 </div>
 
-<script type="module">
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm'
+<script>
+'use strict'
+// v2: sin librerías externas. La v1 cargaba supabase-js desde un CDN y se
+// quedaba en «Un momento…» sin mostrar error. Aquí todo va con fetch directo
+// a la API de Auth y cualquier fallo se muestra en pantalla.
+var SUPABASE_URL = 'https://mekruscspksvfspwwuis.supabase.co'
+var PUBLISHABLE_KEY = 'sb_publishable_mYngfXgZ58CgR9Dk7x_aIw_9rPDirf6'
+var authorizationId = new URLSearchParams(location.search).get('authorization_id')
+var accessToken = null
 
-// Claves públicas del proyecto (las mismas que usa la app; no son secretas).
-const SUPABASE_URL = 'https://mekruscspksvfspwwuis.supabase.co'
-const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_mYngfXgZ58CgR9Dk7x_aIw_9rPDirf6'
-
-const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)
-const authorizationId = new URLSearchParams(location.search).get('authorization_id')
-
-const $ = (id) => document.getElementById(id)
+function $(id) { return document.getElementById(id) }
 function mostrar(id) {
-  for (const s of ['cargando', 'login', 'consentimiento', 'mensaje']) $(s).classList.add('oculto')
+  var secciones = ['cargando', 'login', 'consentimiento', 'mensaje']
+  for (var i = 0; i < secciones.length; i++) $(secciones[i]).classList.add('oculto')
   $(id).classList.remove('oculto')
 }
-function mensaje(texto, esError = false) {
+function mensaje(texto, esError) {
   $('mensaje-texto').textContent = texto
   $('mensaje-texto').className = esError ? 'error' : ''
   mostrar('mensaje')
 }
+window.addEventListener('unhandledrejection', function (e) {
+  mensaje('Algo falló: ' + (e.reason && e.reason.message ? e.reason.message : e.reason), true)
+})
 
-async function cargarDetalles() {
-  mostrar('cargando')
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) { mostrar('login'); return }
-
-  const { data, error } = await supabase.auth.oauth.getAuthorizationDetails(authorizationId)
-  if (error) { mensaje('No se pudo cargar la solicitud de acceso: ' + error.message, true); return }
-  // Si ya estaba autorizado, Supabase devuelve directamente a dónde ir.
-  if (data && !data.client && data.redirect_url) { location.assign(data.redirect_url); return }
-  // Sin correo confirmado no se autoriza (la app exige verificación).
-  if (!user.email_confirmed_at) {
-    await supabase.auth.oauth.denyAuthorization(authorizationId)
-    mensaje('Tu correo aún no está confirmado en Taxi Driver Control. Confírmalo desde la app y vuelve a intentarlo.', true)
-    return
+function api(path, opciones) {
+  opciones = opciones || {}
+  var headers = { apikey: PUBLISHABLE_KEY, 'Content-Type': 'application/json' }
+  if (accessToken) headers.Authorization = 'Bearer ' + accessToken
+  return fetch(SUPABASE_URL + path, {
+    method: opciones.method || 'GET',
+    headers: headers,
+    body: opciones.body ? JSON.stringify(opciones.body) : undefined,
+  }).then(function (resp) {
+    return resp.text().then(function (texto) {
+      var datos = null
+      try { datos = texto ? JSON.parse(texto) : null } catch (e) { /* no era JSON */ }
+      return { resp: resp, datos: datos, texto: texto }
+    })
+  })
+}
+function textoError(r, porDefecto) {
+  if (r.datos && (r.datos.msg || r.datos.message || r.datos.error_description)) {
+    return r.datos.msg || r.datos.message || r.datos.error_description
   }
-  $('cliente-nombre').textContent = data?.client?.name ?? 'Una aplicación'
-  mostrar('consentimiento')
+  return porDefecto + ' (HTTP ' + r.resp.status + ')'
 }
 
-$('entrar').addEventListener('click', async () => {
+function cargarDetalles() {
+  api('/auth/v1/oauth/authorizations/' + encodeURIComponent(authorizationId)).then(function (r) {
+    if (!r.resp.ok) { mensaje('No se pudo cargar la solicitud de acceso: ' + textoError(r, 'error'), true); return }
+    if (r.datos && r.datos.redirect_url) { location.assign(r.datos.redirect_url); return }
+    if (!r.datos) { mensaje('Ya estaba autorizado. Puedes cerrar esta pestaña y volver al asistente.'); return }
+    var nombre = (r.datos.client && r.datos.client.name) || r.datos.client_name || 'Una aplicación'
+    $('cliente-nombre').textContent = nombre
+    mostrar('consentimiento')
+  }).catch(function (e) { mensaje('No se pudo cargar la solicitud de acceso: ' + e.message, true) })
+}
+
+function consentir(accion) {
+  $('consent-error').textContent = ''
+  api('/auth/v1/oauth/authorizations/' + encodeURIComponent(authorizationId) + '/consent', {
+    method: 'POST', body: { action: accion },
+  }).then(function (r) {
+    if (!r.resp.ok) { $('consent-error').textContent = 'No se pudo completar: ' + textoError(r, 'error'); return }
+    if (r.datos && r.datos.redirect_url) { location.assign(r.datos.redirect_url); return }
+    mensaje(accion === 'approve'
+      ? 'Acceso autorizado. Ya puedes cerrar esta pestaña.'
+      : 'Has denegado el acceso. Ya puedes cerrar esta pestaña.')
+  }).catch(function (e) { $('consent-error').textContent = 'No se pudo completar: ' + e.message })
+}
+
+$('login-form').addEventListener('submit', function (ev) {
+  ev.preventDefault()
   $('login-error').textContent = ''
-  const { error } = await supabase.auth.signInWithPassword({
-    email: $('email').value.trim(),
-    password: $('password').value,
-  })
-  if (error) { $('login-error').textContent = 'No se pudo entrar: ' + error.message; return }
-  cargarDetalles()
+  var email = $('email').value.trim()
+  var password = $('password').value
+  api('/auth/v1/token?grant_type=password', {
+    method: 'POST', body: { email: email, password: password },
+  }).then(function (r) {
+    if (!r.resp.ok || !r.datos || !r.datos.access_token) {
+      $('login-error').textContent = 'No se pudo entrar: ' + textoError(r, 'revisa el correo y la contraseña')
+      return
+    }
+    accessToken = r.datos.access_token
+    var user = r.datos.user || {}
+    // Sin correo confirmado no se autoriza (la app exige verificación).
+    if (!user.email_confirmed_at) {
+      consentir('deny')
+      mensaje('Tu correo aún no está confirmado en Taxi Driver Control. Confírmalo desde la app y vuelve a intentarlo.', true)
+      return
+    }
+    cargarDetalles()
+  }).catch(function (e) { $('login-error').textContent = 'No se pudo entrar: ' + e.message })
 })
 
-$('permitir').addEventListener('click', async () => {
-  const { data, error } = await supabase.auth.oauth.approveAuthorization(authorizationId)
-  if (error) { $('consent-error').textContent = 'No se pudo autorizar: ' + error.message; return }
-  if (data?.redirect_url) location.assign(data.redirect_url)
-  else mensaje('Acceso autorizado. Ya puedes cerrar esta pestaña.')
-})
+$('permitir').addEventListener('click', function () { consentir('approve') })
+$('denegar').addEventListener('click', function () { consentir('deny') })
 
-$('denegar').addEventListener('click', async () => {
-  const { data, error } = await supabase.auth.oauth.denyAuthorization(authorizationId)
-  if (error) { $('consent-error').textContent = 'No se pudo denegar: ' + error.message; return }
-  if (data?.redirect_url) location.assign(data.redirect_url)
-  else mensaje('Has denegado el acceso. Ya puedes cerrar esta pestaña.')
-})
-
-if (!authorizationId) mensaje('Falta el identificador de la solicitud. Abre esta página desde el asistente que quieras conectar.', true)
-else cargarDetalles()
+if (!authorizationId) {
+  mensaje('Falta el identificador de la solicitud. Abre esta página desde el asistente que quieras conectar.', true)
+} else {
+  mostrar('login')
+}
 </script>
 </body>
 </html>
