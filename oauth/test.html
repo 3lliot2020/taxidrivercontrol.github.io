@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Diagnóstico de conexión · Taxi Driver Control</title>
+<style>
+  body { font-family: ui-monospace, monospace; background: #0f172a; color: #e2e8f0; padding: 24px; }
+  li { margin: 10px 0; line-height: 1.5; }
+  .ok { color: #86efac; } .mal { color: #fca5a5; }
+</style>
+</head>
+<body>
+<h1>Diagnóstico de conexión con Supabase</h1>
+<ol>
+  <li id="t1">1 · GET simple (sin cabeceras especiales): corriendo…</li>
+  <li id="t2">2 · GET con cabecera apikey: corriendo…</li>
+  <li id="t3">3 · POST de login con datos falsos: corriendo…</li>
+</ol>
+<script>
+'use strict'
+var BASE = 'https://mekruscspksvfspwwuis.supabase.co'
+var KEY = 'sb_publishable_mYngfXgZ58CgR9Dk7x_aIw_9rPDirf6'
+function pintar(id, bien, texto) {
+  var el = document.getElementById(id)
+  el.textContent = texto
+  el.className = bien ? 'ok' : 'mal'
+}
+function describir(e) { return e && e.message ? e.message : String(e) }
+
+// 1 · GET simple al documento público de descubrimiento
+fetch(BASE + '/auth/v1/.well-known/openid-configuration')
+  .then(function (r) { pintar('t1', r.ok, '1 · GET simple: respondió HTTP ' + r.status) })
+  .catch(function (e) { pintar('t1', false, '1 · GET simple: FALLÓ (' + describir(e) + ')') })
+
+// 2 · GET con apikey (fuerza preflight CORS)
+fetch(BASE + '/auth/v1/user', { headers: { apikey: KEY } })
+  .then(function (r) { pintar('t2', r.status === 401, '2 · GET con apikey: respondió HTTP ' + r.status + ' (401 es lo esperado sin sesión)') })
+  .catch(function (e) { pintar('t2', false, '2 · GET con apikey: FALLÓ (' + describir(e) + ')') })
+
+// 3 · POST de login con credenciales falsas (debe dar 400 credenciales inválidas)
+fetch(BASE + '/auth/v1/token?grant_type=password', {
+  method: 'POST',
+  headers: { apikey: KEY, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ email: 'nadie@ejemplo.com', password: 'incorrecta' }),
+})
+  .then(function (r) { pintar('t3', r.status === 400, '3 · POST login falso: respondió HTTP ' + r.status + ' (400 es lo esperado)') })
+  .catch(function (e) { pintar('t3', false, '3 · POST login falso: FALLÓ (' + describir(e) + ')') })
+</script>
+</body>
+</html>
